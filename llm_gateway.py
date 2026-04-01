@@ -73,7 +73,7 @@ def openai_chat_completions(
     messages: list[dict[str, Any]],
     model: str,
     temperature: float = 0.2,
-    max_tokens: int = 350,
+    max_tokens: int = 700,
     timeout_seconds: float = 30.0,
 ) -> dict[str, Any]:
     """Convenience wrapper matching the reference agent's calling convention."""

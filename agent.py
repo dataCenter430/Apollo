@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+import asyncio
 import json
 import hashlib
 import os
 import re
+import time
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from html.parser import HTMLParser
 
@@ -22,6 +24,15 @@ except Exception:
 app = FastAPI(title="Autoppia Web Agent API")
 
 _TASK_STATE: dict[str, dict[str, object]] = {}
+_TASK_STATE_MAX = 2000
+
+
+def _evict_task_state() -> None:
+    """Evict oldest quarter of _TASK_STATE entries when capacity is exceeded."""
+    if len(_TASK_STATE) >= _TASK_STATE_MAX:
+        to_remove = list(_TASK_STATE.keys())[: _TASK_STATE_MAX // 4]
+        for k in to_remove:
+            _TASK_STATE.pop(k, None)
 
 
 @app.get("/health", summary="Health check")
@@ -1670,19 +1681,17 @@ def _classify_task(task: str) -> str:
         return "AUTOLIST_TASK_ADDED"
 
     # ---- AutoMedic (8013) ----
-    if re.search(r"(show|retrieve)\s+details\s+(for\s+a\s+doctor|of\s+the\s+doctor\s+education|of\s+a\s+doctor)", t, re.IGNORECASE):
+    if re.search(r"(show|retrieve|get|view)\s+(the\s+)?details?\s+(for\s+(a\s+)?doctor|of\s+(the\s+)?doctor)", t, re.IGNORECASE):
         if re.search(r"education|certif", t, re.IGNORECASE):
             return "VIEW_DOCTOR_EDUCATION"
         if re.search(r"availab", t, re.IGNORECASE):
             return "VIEW_DOCTOR_AVAILABILITY"
         return "VIEW_DOCTOR_PROFILE"
-    if re.search(r"show\s+details\s+for\s+a\s+doctor", t, re.IGNORECASE):
-        return "VIEW_DOCTOR_PROFILE"
-    if re.search(r"retrieve\s+details\s+of\s+the\s+doctor\s+education", t, re.IGNORECASE):
+    if re.search(r"(retrieve|show)\s+(the\s+)?details?\s+of\s+(the\s+)?doctor\s+education", t, re.IGNORECASE):
         return "VIEW_DOCTOR_EDUCATION"
-    if re.search(r"show\s+me\s+the\s+availability\s+details\s+for\s+a\s+doctor", t, re.IGNORECASE):
+    if re.search(r"show\s+me\s+the\s+availability\s+details?\s+for\s+a\s+doctor", t, re.IGNORECASE):
         return "VIEW_DOCTOR_AVAILABILITY"
-    if re.search(r"show\s+me\s+(details\s+about\s+)?doctors", t, re.IGNORECASE):
+    if re.search(r"show\s+me\s+(details\s+about\s+)?doctors?", t, re.IGNORECASE):
         return "SEARCH_DOCTORS"
     if re.search(r"(search|retrieve)\s+(medical|details\s+of\s+medical)", t, re.IGNORECASE):
         return "SEARCH_MEDICAL_ANALYSIS"
@@ -1704,29 +1713,31 @@ def _classify_task(task: str) -> str:
         return "VIEW_DOCTOR_EDUCATION"
 
     # ---- AutoConnect (8008) ----
-    if re.search(r"comment\s+on\s+the\s+post", t, re.IGNORECASE):
+    if re.search(r"(toggle|set|change)\s+(mute|muted)|mute.*voice\s*channel|voice\s*channel.*mute|(unmute|mute)\s+(in|the)\s+(voice|channel)", t, re.IGNORECASE):
+        return "VOICE_CHANNEL_MUTE"
+    if re.search(r"comment\s+on\s+(the\s+)?post", t, re.IGNORECASE):
         return "COMMENT_ON_POST"
-    if re.search(r"save\s+the\s+post\s+where", t, re.IGNORECASE):
+    if re.search(r"save\s+(the\s+)?post\s+where", t, re.IGNORECASE):
         return "SAVE_POST"
-    if re.search(r"follow\s+the\s+company\s+page", t, re.IGNORECASE):
+    if re.search(r"follow\s+(the\s+)?company\s+page", t, re.IGNORECASE):
         return "FOLLOW_PAGE"
-    if re.search(r"unfollow\s+the\s+company\s+page", t, re.IGNORECASE):
+    if re.search(r"unfollow\s+(the\s+)?company\s+page", t, re.IGNORECASE):
         return "UNFOLLOW_PAGE"
-    if re.search(r"(withdraw|cancel)\s+application", t, re.IGNORECASE):
+    if re.search(r"(withdraw|cancel)\s+(your\s+|the\s+)?application", t, re.IGNORECASE):
         return "CANCEL_APPLICATION"
-    if re.search(r"(search\s+for|show\s+me)\s+users", t, re.IGNORECASE):
+    if re.search(r"(search\s+for|show\s+me|find)\s+users?", t, re.IGNORECASE):
         return "SEARCH_USERS"
-    if re.search(r"go\s+back\s+to\s+all\s+jobs", t, re.IGNORECASE):
+    if re.search(r"(go\s+back|return|navigate\s+back)\s+to\s+all\s+jobs", t, re.IGNORECASE):
         return "BACK_TO_ALL_JOBS"
-    if re.search(r"navigate\s+to\s+the\s+'?home'?\s+tab", t, re.IGNORECASE):
+    if re.search(r"navigate\s+to\s+(the\s+)?'?home'?\s+tab", t, re.IGNORECASE):
         return "HOME_NAVBAR"
-    if re.search(r"show\s+me\s+my\s+hidden\s+posts", t, re.IGNORECASE):
+    if re.search(r"show\s+(me\s+)?my\s+hidden\s+posts", t, re.IGNORECASE):
         return "VIEW_HIDDEN_POSTS"
-    if re.search(r"search\s+for\s+jobs\s+where\s+the\s+query", t, re.IGNORECASE):
+    if re.search(r"search\s+for\s+jobs?\s+where\s+the\s+query", t, re.IGNORECASE):
         return "SEARCH_JOBS"
     if re.search(r"apply\s+for\s+(a\s+)?job", t, re.IGNORECASE):
         return "APPLY_FOR_JOB"
-    if re.search(r"edit\s+profile\s+to\s+set\s+the\s+bio", t, re.IGNORECASE):
+    if re.search(r"edit\s+profile\s+to\s+set\s+(the\s+)?bio", t, re.IGNORECASE):
         return "EDIT_PROFILE_BIO"
 
     # ---- AutoHire (8009) ----
@@ -1838,9 +1849,9 @@ def _classify_task(task: str) -> str:
         return "ABOUT_FEATURE_CLICK"
     if re.search(r"contact\s+support\s+regarding", t, re.IGNORECASE):
         return "CONTACT_FORM_SUBMIT"
-    if re.search(r"view\s+the\s+details\s+of\s+a\s+restaurant", t, re.IGNORECASE):
+    if re.search(r"(view|show|see|get|retrieve|open)\s+(the\s+)?details?\s+(of|for)\s+(a|the)\s+restaurant", t, re.IGNORECASE):
         return "VIEW_RESTAURANT"
-    if re.search(r"show\s+details\s+for\s+(a|the)\s+restaurant", t, re.IGNORECASE):
+    if re.search(r"(navigate|go)\s+to\s+(the\s+)?restaurant\s+(page|detail|view)", t, re.IGNORECASE):
         return "VIEW_RESTAURANT"
 
     # ---- AutoShop (8002) ----
@@ -2001,15 +2012,15 @@ def _classify_task(task: str) -> str:
         return "REMOVE_FROM_WISHLIST"
 
     # ---- AutoConnect (8008) additional ----
-    if re.search(r"open\s+the\s+jobs?\s+tab\s+from\s+the\s+navbar", t, re.IGNORECASE):
+    if re.search(r"open\s+(the\s+)?jobs?\s+tab\s+(from\s+)?(the\s+)?navbar", t, re.IGNORECASE):
         return "JOBS_NAVBAR"
     if re.search(r"edit\s+profile\s+information", t, re.IGNORECASE):
         return "EDIT_PROFILE"
-    if re.search(r"edit\s+profile\s+for\s+the\s+user\s+whose", t, re.IGNORECASE):
+    if re.search(r"edit\s+profile\s+for\s+(the\s+)?user\s+whose", t, re.IGNORECASE):
         return "EDIT_PROFILE"
     if re.search(r"post\s+a\s+status\s+update", t, re.IGNORECASE):
         return "POST_STATUS"
-    if re.search(r"remove\s+post\s+where", t, re.IGNORECASE):
+    if re.search(r"remove\s+(the\s+)?post\s+where", t, re.IGNORECASE):
         return "REMOVE_POST"
 
     # ---- AutoHire (8009) additional ----
@@ -2565,6 +2576,16 @@ _TASK_PLAYBOOKS: Dict[str, str] = {
         "5) Click it to reveal their education details."
     ),
     # ---- AutoConnect (8008) ----
+    "VOICE_CHANNEL_MUTE": (
+        "PLAYBOOK: 1) On AutoConnect, navigate to the Voice or Channels section (look for a 'Voice', "
+        "'Channels', or 'Community' link in the navbar or sidebar). "
+        "2) Find the voice channel entry (may be a list of channels with a mute/unmute icon). "
+        "3) Locate the Mute toggle: a microphone icon, a speaker icon, or a button labelled 'Mute'/'Unmute'. "
+        "4) Read TASK_CONSTRAINTS carefully: "
+        "   - muted equals 'False' → mute must be OFF → if currently muted, click to unmute. "
+        "   - muted equals 'True'  → mute must be ON  → if currently unmuted, click to mute. "
+        "5) Click the toggle only if the current state does not match the required state."
+    ),
     "COMMENT_ON_POST": (
         "PLAYBOOK: 1) Find a post in the feed (scroll if needed). "
         "2) Click the 'Comment' button/link on it. "
@@ -2739,11 +2760,18 @@ _TASK_PLAYBOOKS: Dict[str, str] = {
         "3) Submit search."
     ),
     "VIEW_RESTAURANT": (
-        "PLAYBOOK: 1) On AutoRestaurant, browse the restaurant listing cards. "
-        "2) Find the restaurant matching ALL TASK_CONSTRAINTS: "
-        "   - name equals X (click the one with that exact name) "
-        "   - OR cuisine NOT X, rating < Z, description equals Y — check all constraints. "
-        "3) Click on that restaurant card to open its detail/view page."
+        "PLAYBOOK: 1) On AutoRestaurant, browse the restaurant listing/cards page. "
+        "2) Each restaurant card shows: name, cuisine, rating, description, and number of bookings. "
+        "3) Find the restaurant matching ALL TASK_CONSTRAINTS — check every field: "
+        "   - name equals X → match the exact restaurant name. "
+        "   - cuisine contains/not X → check cuisine type. "
+        "   - rating satisfies constraint (greater_than, less_than, equals). "
+        "   - number of bookings satisfies constraint (greater_than, less_than, equals) — this is a visible "
+        "     number on the card (e.g. '3150 bookings'). Scroll through the list to find the matching one. "
+        "   - description equals/contains X → check card description text. "
+        "4) If there are multiple restaurants with the same name, use the bookings/rating constraint to pick "
+        "   the correct one. "
+        "5) Click on the matching restaurant card to open its detail/view page."
     ),
     "HELP_FAQ_TOGGLED": (
         "PLAYBOOK: 1) Navigate to Help/FAQ page. "
@@ -2820,10 +2848,19 @@ _TASK_PLAYBOOKS: Dict[str, str] = {
     ),
     # ---- General fallback ---
     "GENERAL": (
-        "PLAYBOOK: Analyze the task carefully, identify the key action required, "
-        "and execute the most direct path to complete it. "
-        "Use TASK_CONSTRAINTS to find the correct item and fill forms. "
-        "Use WEBSITE_CONTEXT for navigation hints."
+        "PLAYBOOK: 1) Read the task prompt carefully and identify: the target object (what to act on), "
+        "the required action (click, type, select, navigate, toggle), and any field constraints. "
+        "2) Use TASK_CONSTRAINTS to find the exact item — match every constraint field (name, status, "
+        "rating, count, etc.) before acting. "
+        "3) Use WEBSITE_CONTEXT to understand the site's navigation structure and where to find the target. "
+        "4) If on the wrong page, navigate to the correct section first (check NAV links in WEBSITE_CONTEXT). "
+        "5) Scan the candidate list for the most relevant button, link, or input — prefer exact text/label "
+        "matches over generic ones. "
+        "6) For toggle/switch tasks: read the current state from the page, then click only if the state "
+        "does not already match the required value. "
+        "7) For filter/search tasks: fill the search/filter input with the constraint value, then submit. "
+        "8) If stuck (same page, no progress): scroll down to reveal more candidates, or try a different "
+        "navigation path."
     ),
     # ---- IWA-specific task types ---
     "ENTER_DESTINATION": (
@@ -3754,14 +3791,16 @@ def _website_context(website: str) -> str:
             "Review form: rating stars + text area."
         ),
         "AutoConnect": (
-            "SITE: Professional network (LinkedIn-style). NAV: Feed, Jobs, People, Company Pages. "
+            "SITE: Professional network (LinkedIn-style). NAV: Feed, Jobs, People, Company Pages, Voice/Channels. "
             "Feed: posts with text, author, Like/Comment buttons. Comment: text field + submit. "
             "Jobs section: job listings with title, company, location, Apply button. "
             "My Applications: list with status (Pending/Accepted/Rejected), Withdraw/Cancel button. "
             "Company Pages: Follow/Unfollow button on each page. "
             "People/Users: search bar for users. "
             "Profile: Edit profile (bio, skills, photo). "
-            "Back to Jobs: breadcrumb or Back button from job detail."
+            "Back to Jobs: breadcrumb or Back button from job detail. "
+            "Voice/Channels section: list of voice channels, each with a Mute/Unmute toggle (microphone icon or "
+            "labelled button). Muted state shown as icon or text. Click toggle to flip muted state."
         ),
         "AutoHire": (
             "SITE: Freelancer hiring platform. NAV: Jobs, Hires, Experts/Browse. "
@@ -3960,7 +3999,7 @@ def _llm_decide(
 
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     temperature = float(os.getenv("OPENAI_TEMPERATURE", "0.2"))
-    max_tokens = int(os.getenv("OPENAI_MAX_TOKENS", "350"))
+    max_tokens = int(os.getenv("OPENAI_MAX_TOKENS", "700"))
 
     usages: List[Dict[str, Any]] = []
     tool_calls = 0
@@ -4081,7 +4120,8 @@ def _update_task_state(task_id: str, url: str, sig: str) -> None:
     try:
         st = _TASK_STATE.get(task_id)
         if not isinstance(st, dict):
-            st = {}
+            _evict_task_state()
+            st = {"_ts": time.time()}
             _TASK_STATE[task_id] = st
         last_sig = str(st.get("last_sig") or "")
         last_url = str(st.get("last_url") or "")
@@ -4110,7 +4150,8 @@ def _compute_state_delta(
     try:
         st = _TASK_STATE.get(task_id)
         if not isinstance(st, dict):
-            st = {}
+            _evict_task_state()
+            st = {"_ts": time.time()}
             _TASK_STATE[task_id] = st
 
         prev_url = str(st.get("prev_url") or "")
@@ -4233,7 +4274,8 @@ async def act(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
         if not os.getenv("OPENAI_API_KEY") and not is_sandbox_gateway_base_url(base_url):
             raise RuntimeError("OPENAI_API_KEY not set")
-        decision = _llm_decide(
+        decision = await asyncio.to_thread(
+            _llm_decide,
             task_id=task_id,
             task=task_for_llm,
             step_index=step_index,
