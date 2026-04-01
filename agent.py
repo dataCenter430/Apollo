@@ -3665,9 +3665,19 @@ _TASK_PLAYBOOKS: Dict[str, str] = {
     ),
     # --- General fallback ---
     "GENERAL": (
-        "PLAYBOOK: Analyze the task carefully, identify the key action required, "
-        "and execute the most direct path to complete it. "
-        "Use TASK_CONSTRAINTS to find the correct item and fill forms."
+        "PLAYBOOK: 1) Read the task prompt carefully and identify: the target object (what to act on), "
+        "the required action (click, type, select, navigate, toggle), and any field constraints. "
+        "2) Use TASK_CONSTRAINTS to find the exact item — match every constraint field (name, status, "
+        "rating, count, etc.) before acting. "
+        "3) Use WEBSITE_CONTEXT to understand the site's navigation structure and where to find the target. "
+        "4) If on the wrong page, navigate to the correct section first (check NAV links in WEBSITE_CONTEXT). "
+        "5) Scan the candidate list for the most relevant button, link, or input — prefer exact text/label "
+        "matches over generic ones. "
+        "6) For toggle/switch tasks: read the current state from the page, then click only if the state "
+        "does not already match the required value. "
+        "7) For filter/search tasks: fill the search/filter input with the constraint value, then submit. "
+        "8) If stuck (same page, no progress): scroll down to reveal more candidates, or try a different "
+        "navigation path."
     ),
 }
 
